@@ -1,7 +1,7 @@
 name: Build JamesDSP for Arch Linux ARM (aarch64)
 
 on:
-  workflow_dispatch: # Запуск вручну через вкладку Actions
+  workflow_dispatch:
   push:
     branches: [ main, master ]
 
@@ -19,67 +19,76 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Build Arch ARM package (${{ matrix.backend }})
-        uses: uraimo/run-on-arch-action@v2
-        id: build
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
         with:
-          arch: aarch64
-          distro: archlinux
-          githubToken: ${{ github.token }}
-          install: |
-            pacman -Syu --noconfirm --needed base-devel git qt6-base qt6-svg glib2 glibmm libarchive pipewire libpulse gst-plugins-good hicolor-icon-theme desktop-file-utils
-          run: |
-            # Створюємо тимчасового користувача, бо makepkg заборонено запускати від root
-            useradd -m builder
-            echo "builder ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
+          platforms: arm64
 
-            mkdir -p /build/src
-            cp -r . /build/src/JDSP4Linux
-            chown -R builder:builder /build
+      - name: Build Arch ARM package (${{ matrix.backend }})
+        run: |
+          mkdir -p output
+          docker run --rm --platform linux/arm64 \
+            -v "${{ github.workspace }}:/workspace" \
+            -e BACKEND="${{ matrix.backend }}" \
+            lopsided/archlinux:latest \
+            bash -c '
+              set -e
+              # Ініціалізація ключів та оновлення пакетів Arch ARM
+              pacman-key --init
+              pacman-key --populate archlinuxarm
+              pacman -Syu --noconfirm --needed base-devel git qt6-base qt6-svg glib2 glibmm libarchive pipewire libpulse gst-plugins-good hicolor-icon-theme desktop-file-utils
 
-            # Генеруємо PKGBUILD залежно від аудіосервера
-            cat << 'EOF' > /build/PKGBUILD
-            pkgname=jamesdsp-${{ matrix.backend }}
-            pkgver=2.7.0
-            pkgrel=1
-            pkgdesc="Audio effect processor for ${{ matrix.backend }} clients"
-            arch=('aarch64')
-            url="https://github.com/Audio4Linux/JDSP4Linux"
-            license=('GPL-3.0-or-later')
-            depends=('glibmm' 'hicolor-icon-theme' 'libarchive' 'qt6-base' 'qt6-svg')
-            provides=('jamesdsp')
-            conflicts=('jamesdsp' 'jamesdsp-pulse' 'jamesdsp-git')
+              # Створення користувача для makepkg
+              useradd -m builder
+              echo "builder ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
 
-            if [ "${{ matrix.backend }}" = "pulseaudio" ]; then
-              depends+=('libpulse' 'gst-plugins-good')
-              QMAKE_ARGS="CONFIG+=USE_PULSEAUDIO"
-            else
-              depends+=('libpipewire')
-              QMAKE_ARGS=""
-            fi
+              mkdir -p /build/src
+              cp -r /workspace/. /build/src/JDSP4Linux
+              chown -R builder:builder /build
 
-            build() {
-              cd "$startdir/src/JDSP4Linux"
-              mkdir -p build && cd build
-              qmake6 ../JDSP4Linux.pro $QMAKE_ARGS
-              make -j$(nproc)
-            }
+              # Генерація PKGBUILD
+              cat << EOF > /build/PKGBUILD
+          pkgname=jamesdsp-\${BACKEND}
+          pkgver=2.7.0
+          pkgrel=1
+          pkgdesc="Audio effect processor for \${BACKEND} clients"
+          arch=("aarch64")
+          url="https://github.com"
+          license=("GPL-3.0-or-later")
+          depends=("glibmm" "hicolor-icon-theme" "libarchive" "qt6-base" "qt6-svg")
+          provides=("jamesdsp")
+          conflicts=("jamesdsp" "jamesdsp-pulse" "jamesdsp-git")
 
-            package() {
-              cd "$startdir/src/JDSP4Linux/build"
-              make INSTALL_ROOT="$pkgdir" install
-            }
-            EOF
+          if [ "\${BACKEND}" = "pulseaudio" ]; then
+            depends+=("libpulse" "gst-plugins-good")
+            QMAKE_ARGS="CONFIG+=USE_PULSEAUDIO"
+          else
+            depends+=("libpipewire")
+            QMAKE_ARGS=""
+          fi
 
-            chown builder:builder /build/PKGBUILD
-            cd /build
-            su builder -c "makepkg -s --noconfirm"
+          build() {
+            cd "\$startdir/src/JDSP4Linux"
+            mkdir -p build && cd build
+            qmake6 ../JDSP4Linux.pro \$QMAKE_ARGS
+            make -j\$(nproc)
+          }
 
-            mkdir -p /output
-            cp /build/*.pkg.tar.zst /output/
+          package() {
+            cd "\$startdir/src/JDSP4Linux/build"
+            make INSTALL_ROOT="\$pkgdir" install
+          }
+          EOF
+
+              chown builder:builder /build/PKGBUILD
+              cd /build
+              su builder -c "BACKEND=${BACKEND} makepkg -s --noconfirm"
+
+              cp /build/*.pkg.tar.zst /workspace/output/
+            '
 
       - name: Upload built package (${{ matrix.backend }})
         uses: actions/upload-artifact@v4
         with:
           name: jamesdsp-${{ matrix.backend }}-aarch64
-          path: /output/*.pkg.tar.zst
+          path: output/*.pkg.tar.zst
