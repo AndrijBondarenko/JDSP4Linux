@@ -84,11 +84,15 @@ jobs:
               cd /build
               su builder -c "BACKEND=${BACKEND} makepkg -s --noconfirm"
 
-              cp /build/*.pkg.tar.zst /workspace/output/
+              cp /build/*.pkg.tar.* /workspace/output/
             '
 
       - name: Upload built package (${{ matrix.backend }})
         uses: actions/upload-artifact@v4
         with:
           name: jamesdsp-${{ matrix.backend }}-aarch64
-          path: output/*.pkg.tar.zst
+          # Було:
+          # path: output/*.pkg.tar.zst
+          
+          # Стало:
+          path: output/*.pkg.tar.*
